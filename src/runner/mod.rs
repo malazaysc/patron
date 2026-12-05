@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 
 use crate::{
     app::RuntimePaths,
+    bootstrap,
     db::{self, StageRunRecord, WorkingArtifactUpsert},
 };
 
@@ -58,6 +59,7 @@ pub struct RepoExecutionResult {
     pub exit_code: i64,
 }
 
+#[allow(dead_code)]
 pub fn status_label() -> &'static str {
     "single-stage runner wrapper with codex execution and repo-state capture available"
 }
@@ -377,7 +379,10 @@ pub fn run_codex_exec(
     prompt: &str,
     output_message_path: &Path,
 ) -> Result<RepoExecutionResult, String> {
-    let mut child = Command::new("codex")
+    let codex_binary = bootstrap::detect_codex_binary().ok_or_else(|| {
+        "could not locate a usable Codex binary on PATH or in the Desktop app bundle".to_string()
+    })?;
+    let mut child = Command::new(&codex_binary)
         .arg("exec")
         .arg("-C")
         .arg(repo_root)
@@ -390,7 +395,7 @@ pub fn run_codex_exec(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("failed to spawn codex exec: {error}"))?;
+        .map_err(|error| format!("failed to spawn codex exec via {codex_binary}: {error}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin

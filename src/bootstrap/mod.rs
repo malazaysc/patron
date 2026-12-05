@@ -63,6 +63,8 @@ impl BootstrapStatus {
     }
 }
 
+const CODEX_DESKTOP_BINARY: &str = "/Applications/Codex.app/Contents/Resources/codex";
+
 pub fn detect_repo_context(cwd: &Path) -> RepoContext {
     let repo_root = find_git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let repo_name = repo_root
@@ -99,6 +101,7 @@ pub fn inspect(runtime: &RuntimePaths, repo: RepoContext) -> BootstrapStatus {
     let state_db_exists = runtime.state_db.exists();
     let initialized = runtime_exists && state_db_exists;
 
+    let codex_binary = detect_codex_binary();
     let requirements = vec![
         RequirementCheck {
             name: "git repository",
@@ -116,8 +119,16 @@ pub fn inspect(runtime: &RuntimePaths, repo: RepoContext) -> BootstrapStatus {
         },
         RequirementCheck {
             name: "codex",
-            ok: command_succeeds(Command::new("codex").arg("--version")),
-            detail: "required for real development execution against the target repository".into(),
+            ok: codex_binary.is_some(),
+            detail: codex_binary
+                .as_deref()
+                .map(|path| format!("detected at {path}; required for real development execution against the target repository"))
+                .unwrap_or_else(|| {
+                    format!(
+                        "required for real development execution against the target repository. Patron checks `codex` on PATH and the Desktop app binary at {}",
+                        CODEX_DESKTOP_BINARY
+                    )
+                }),
         },
         RequirementCheck {
             name: "npx",
@@ -164,6 +175,19 @@ pub fn inspect(runtime: &RuntimePaths, repo: RepoContext) -> BootstrapStatus {
         blockers,
         warnings,
     }
+}
+
+pub fn detect_codex_binary() -> Option<String> {
+    if command_succeeds(Command::new("codex").arg("--version")) {
+        return Some("codex".to_string());
+    }
+
+    let desktop_binary = Path::new(CODEX_DESKTOP_BINARY);
+    if desktop_binary.exists() && command_succeeds(Command::new(desktop_binary).arg("--version")) {
+        return Some(CODEX_DESKTOP_BINARY.to_string());
+    }
+
+    None
 }
 
 pub fn initialize_runtime(

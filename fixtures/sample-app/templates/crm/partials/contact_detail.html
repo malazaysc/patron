@@ -1,0 +1,139 @@
+{% if selected_contact %}
+  <section class="detail-stack">
+    <article class="card">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Selected Contact</p>
+          <h2>{{ selected_contact.full_name }}</h2>
+        </div>
+        <span class="pill {{ selected_contact.status }}">{{ selected_contact.get_status_display }}</span>
+      </div>
+      <p class="lede">{{ selected_contact.job_title|default:"Contact" }}{% if selected_contact.company %} at {{ selected_contact.company }}{% endif %}</p>
+      <div class="metric-row">
+        <div class="metric">
+          <strong>{{ selected_contact.notes.count }}</strong>
+          <span>Notes</span>
+        </div>
+        <div class="metric">
+          <strong>{{ selected_contact.tasks.count }}</strong>
+          <span>Tasks</span>
+        </div>
+        <div class="metric">
+          <strong>{{ selected_contact.phone|default:"-" }}</strong>
+          <span>Phone</span>
+        </div>
+      </div>
+      <p class="meta">{{ selected_contact.email }}</p>
+    </article>
+
+    <article class="card" x-data="{ composer: '{% if task_form.errors %}task{% else %}note{% endif %}' }">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Activity</p>
+          <h3>Notes and follow-ups</h3>
+        </div>
+        <div class="tabs">
+          <button type="button" :class="{ 'active': composer === 'note' }" @click="composer = 'note'">Note</button>
+          <button type="button" :class="{ 'active': composer === 'task' }" @click="composer = 'task'">Task</button>
+        </div>
+      </div>
+
+      <div x-show="composer === 'note'" x-cloak>
+        <form
+          hx-post="{% url 'crm:note-create' selected_contact.id %}"
+          hx-target="#contact-detail"
+          hx-swap="innerHTML"
+        >
+          {% if note_form.errors %}
+            <ul class="errors">
+              {% for field in note_form %}
+                {% for error in field.errors %}
+                  <li>{{ error }}</li>
+                {% endfor %}
+              {% endfor %}
+            </ul>
+          {% endif %}
+          <label>New note {{ note_form.body }}</label>
+          <button type="submit">Add Note</button>
+        </form>
+      </div>
+
+      <div x-show="composer === 'task'" x-cloak>
+        <form
+          hx-post="{% url 'crm:task-create' selected_contact.id %}"
+          hx-target="#contact-detail"
+          hx-swap="innerHTML"
+        >
+          {% if task_form.errors %}
+            <ul class="errors">
+              {% for field in task_form %}
+                {% for error in field.errors %}
+                  <li>{{ error }}</li>
+                {% endfor %}
+              {% endfor %}
+            </ul>
+          {% endif %}
+          <label>Title {{ task_form.title }}</label>
+          <div class="grid-two">
+            <label>Status {{ task_form.status }}</label>
+            <label>Due date {{ task_form.due_date }}</label>
+          </div>
+          <button type="submit">Create Task</button>
+        </form>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Timeline</p>
+          <h3>Recent notes</h3>
+        </div>
+      </div>
+      <div class="stack">
+        {% for note in selected_contact.notes.all %}
+          <article class="entry">
+            <p>{{ note.body }}</p>
+            <p class="meta">{{ note.created_at|date:"M j, Y g:i A" }}</p>
+          </article>
+        {% empty %}
+          <p class="empty-copy">No notes yet for this contact.</p>
+        {% endfor %}
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Tasks</p>
+          <h3>Related work</h3>
+        </div>
+      </div>
+      <div class="stack">
+        {% for task in selected_contact.tasks.all %}
+          <article class="entry">
+            <div class="split-head">
+              <h4>{{ task.title }}</h4>
+              <span class="pill">{{ task.get_status_display }}</span>
+            </div>
+            <p class="meta">
+              {% if task.due_date %}
+                Due {{ task.due_date|date:"M j, Y" }}
+              {% else %}
+                No due date
+              {% endif %}
+            </p>
+          </article>
+        {% empty %}
+          <p class="empty-copy">No related tasks yet for this contact.</p>
+        {% endfor %}
+      </div>
+    </article>
+  </section>
+{% else %}
+  <article class="card">
+    <p class="eyebrow">Empty CRM</p>
+    <h2>No contact selected</h2>
+    <p class="lede">Create the first contact from the left column to unlock notes and related tasks.</p>
+  </article>
+{% endif %}

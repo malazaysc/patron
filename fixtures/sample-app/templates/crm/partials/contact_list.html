@@ -1,0 +1,19 @@
+{% for contact in contacts %}
+  <a
+    href="{% url 'crm:contact-detail' contact.id %}"
+    class="list-item{% if selected_contact and selected_contact.id == contact.id %} selected{% endif %}"
+    hx-get="{% url 'crm:contact-detail' contact.id %}"
+    hx-target="#contact-detail"
+    hx-swap="innerHTML"
+    hx-push-url="true"
+  >
+    <div class="split-head">
+      <h4>{{ contact.full_name }}</h4>
+      <span class="pill {{ contact.status }}">{{ contact.get_status_display }}</span>
+    </div>
+    <p class="meta">{{ contact.company|default:"Independent" }}</p>
+    <p class="meta">{{ contact.email }}</p>
+  </a>
+{% empty %}
+  <p class="empty-copy">No contacts yet. Create the first record to start the CRM.</p>
+{% endfor %}

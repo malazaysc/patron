@@ -11,11 +11,16 @@ use axum::{
     routing::{get, post},
 };
 
-use crate::{bootstrap::BootstrapStatus, db, orchestrator, qa, runner, ui};
+use crate::{bootstrap::BootstrapStatus, db, orchestrator, qa, ui};
 
 #[derive(Default, serde::Deserialize)]
 struct TaskPageQuery {
     queued: Option<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct DashboardQuery {
+    task: Option<String>,
 }
 
 #[derive(Clone)]
@@ -144,7 +149,7 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn index(State(state): State<AppState>) -> Html<String> {
+async fn index(State(state): State<AppState>, Query(query): Query<DashboardQuery>) -> Html<String> {
     if !state.bootstrap().setup_ready() {
         return Html(ui::render_setup(ui::SetupView {
             bootstrap: state.bootstrap(),
@@ -153,26 +158,77 @@ async fn index(State(state): State<AppState>) -> Html<String> {
 
     let runtime = state.runtime();
     let task_snapshot = db::list_tasks(runtime).unwrap_or_default();
-    let state_store = db::state_store_status(runtime);
     let active_runs = db::list_open_stage_runs(runtime).unwrap_or_default();
-    let recent_runs = db::list_recent_stage_runs(runtime, 12).unwrap_or_default();
-    let activity = db::list_recent_activity_events(runtime, 16).unwrap_or_default();
     let intake_sessions = db::list_intake_sessions(runtime, 8).unwrap_or_default();
+    let selected_task_id = query
+        .task
+        .clone()
+        .or_else(|| default_selected_task_id(&task_snapshot));
+    let selected_task = selected_task_id
+        .as_deref()
+        .and_then(|task_id| db::get_task(runtime, task_id).unwrap_or_default());
+    let selected_activity = selected_task
+        .as_ref()
+        .map(|task| db::list_task_activity_events(runtime, &task.id, 12).unwrap_or_default())
+        .unwrap_or_default();
+    let selected_human_actions = selected_task
+        .as_ref()
+        .map(|task| db::list_human_actions(runtime, &task.id).unwrap_or_default())
+        .unwrap_or_default();
+    let selected_review_report = selected_task
+        .as_ref()
+        .and_then(|task| read_artifact_text(runtime, &task.id, "review_md"));
+    let selected_qa_report = selected_task
+        .as_ref()
+        .and_then(|task| read_artifact_text(runtime, &task.id, "qa_report_md"));
+    let selected_pr_summary = selected_task
+        .as_ref()
+        .and_then(|task| read_artifact_text(runtime, &task.id, "pr_summary_md"));
+    let selected_live_log = selected_task
+        .as_ref()
+        .and_then(|task| db::get_latest_stage_run(runtime, &task.id).unwrap_or_default())
+        .and_then(|run| read_run_tail(runtime, run.task_id.as_str(), &run.id, 18));
     let body = ui::render_dashboard(ui::DashboardView {
         bootstrap: state.bootstrap(),
         runtime_root: &runtime.relative_to_repo(&runtime.root),
-        state_store: &state_store,
         tasks: &task_snapshot,
         active_runs: &active_runs,
-        recent_runs: &recent_runs,
         intake_sessions: &intake_sessions,
-        activity: &activity,
-        orchestrator_status: orchestrator::status_label(),
-        runner_status: runner::status_label(),
-        qa_status: qa::status_label(),
+        selected_task: selected_task.as_ref(),
+        selected_activity: &selected_activity,
+        selected_human_actions: &selected_human_actions,
+        selected_live_log: selected_live_log.as_deref(),
+        selected_review_report: selected_review_report.as_deref(),
+        selected_qa_report: selected_qa_report.as_deref(),
+        selected_pr_summary: selected_pr_summary.as_deref(),
     });
 
     Html(body)
+}
+
+fn default_selected_task_id(tasks: &[db::TaskRecord]) -> Option<String> {
+    let priority_states = [
+        "blocked",
+        "fix_required",
+        "awaiting_human",
+        "planning",
+        "developing",
+        "reviewing",
+        "qa_running",
+        "ready_for_review",
+        "ready_for_qa",
+        "ready_for_pr",
+        "ready_for_development",
+        "ready_for_planning",
+        "draft",
+    ];
+
+    priority_states.iter().find_map(|state| {
+        tasks
+            .iter()
+            .find(|task| task.state == *state)
+            .map(|task| task.id.clone())
+    })
 }
 
 async fn setup(State(state): State<AppState>) -> Html<String> {

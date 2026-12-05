@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::domain::task_lifecycle::{TaskState, TransitionMetadata};
 use crate::{app::RuntimePaths, bootstrap::RepoContext};
 
+#[allow(dead_code)]
 pub struct StateStoreStatus<'a> {
     pub engine: &'a str,
     pub initial_schema_bytes: usize,
@@ -25,6 +26,7 @@ pub struct RepoMetadataRecord {
     pub captured_at: String,
 }
 
+#[allow(dead_code)]
 pub fn state_store_status(runtime: &RuntimePaths) -> StateStoreStatus<'_> {
     StateStoreStatus {
         engine: "sqlite",
@@ -37,6 +39,7 @@ pub fn state_store_status(runtime: &RuntimePaths) -> StateStoreStatus<'_> {
     }
 }
 
+#[allow(dead_code)]
 pub fn initial_schema_sql() -> &'static str {
     schema::INITIAL_SCHEMA
 }

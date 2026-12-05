@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Patron Sample CRM{% endblock %}
+
+{% block body %}
+  <main class="wrap">
+    <section class="hero">
+      <p class="eyebrow">Sample App</p>
+      <h1>Contact CRM</h1>
+      <p class="lede">A small local CRM slice for Patron dogfooding with Django, HTMX, Alpine.js, and SQLite.</p>
+    </section>
+    {% include "crm/partials/crm_shell.html" %}
+  </main>
+{% endblock %}

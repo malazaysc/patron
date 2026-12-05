@@ -12,6 +12,7 @@ use crate::{
     runner::{self, RunnerCompletion, RunnerJob, RunnerOutcome},
 };
 
+#[allow(dead_code)]
 pub fn status_label() -> &'static str {
     "playwright-backed qa runner available"
 }

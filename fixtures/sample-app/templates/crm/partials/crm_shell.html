@@ -1,0 +1,56 @@
+<section id="crm-shell" class="shell">
+  <aside class="stack">
+    <article class="panel">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Contacts</p>
+          <h2>People and companies</h2>
+        </div>
+      </div>
+      <p class="lede">Create a contact and use the detail panel to capture notes and follow-up work.</p>
+    </article>
+
+    <article class="panel">
+      <p class="eyebrow">New Contact</p>
+      <form
+        hx-post="{% url 'crm:contact-create' %}"
+        hx-target="#crm-shell"
+        hx-swap="outerHTML"
+      >
+        {% if contact_form.non_field_errors %}
+          <ul class="errors">
+            {% for error in contact_form.non_field_errors %}
+              <li>{{ error }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+        <div class="grid-two">
+          <label>First name {{ contact_form.first_name }}</label>
+          <label>Last name {{ contact_form.last_name }}</label>
+        </div>
+        <label>Email {{ contact_form.email }}</label>
+        <label>Company {{ contact_form.company }}</label>
+        <div class="grid-two">
+          <label>Job title {{ contact_form.job_title }}</label>
+          <label>Phone {{ contact_form.phone }}</label>
+        </div>
+        <label>Status {{ contact_form.status }}</label>
+        <button type="submit">Create Contact</button>
+      </form>
+    </article>
+
+    <article class="panel">
+      <div class="section-head">
+        <h3>Directory</h3>
+        <span class="pill">{{ contacts|length }} total</span>
+      </div>
+      <div class="list">
+        {% include "crm/partials/contact_list.html" %}
+      </div>
+    </article>
+  </aside>
+
+  <div id="contact-detail">
+    {% include "crm/partials/contact_detail.html" %}
+  </div>
+</section>

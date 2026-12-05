@@ -13,6 +13,7 @@ use crate::{
     runner::{self, RepoSnapshot, RunnerCompletion, RunnerJob, RunnerOutcome},
 };
 
+#[allow(dead_code)]
 pub fn status_label() -> &'static str {
     "draft intake, planning, development, review, fix-loop scaffolding, and PR preparation available; qa delegated to the qa subsystem"
 }

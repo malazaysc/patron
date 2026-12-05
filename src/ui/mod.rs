@@ -3,9 +3,8 @@ use std::collections::HashMap;
 use crate::bootstrap::BootstrapStatus;
 use crate::db::{
     ActivityEventRecord, HumanActionRecord, IntakeMessageRecord, IntakeSessionRecord,
-    StageRunRecord, StateStoreStatus, StateTransitionRecord, TaskRecord, WorkingArtifactRecord,
+    StageRunRecord, StateTransitionRecord, TaskRecord, WorkingArtifactRecord,
 };
-use crate::domain::TASK_PIPELINE_STAGES;
 
 pub struct SetupView<'a> {
     pub bootstrap: &'a BootstrapStatus,
@@ -14,15 +13,16 @@ pub struct SetupView<'a> {
 pub struct DashboardView<'a> {
     pub bootstrap: &'a BootstrapStatus,
     pub runtime_root: &'a std::path::Path,
-    pub state_store: &'a StateStoreStatus<'a>,
     pub tasks: &'a [TaskRecord],
     pub active_runs: &'a [StageRunRecord],
-    pub recent_runs: &'a [StageRunRecord],
     pub intake_sessions: &'a [IntakeSessionRecord],
-    pub activity: &'a [ActivityEventRecord],
-    pub orchestrator_status: &'a str,
-    pub runner_status: &'a str,
-    pub qa_status: &'a str,
+    pub selected_task: Option<&'a TaskRecord>,
+    pub selected_activity: &'a [ActivityEventRecord],
+    pub selected_human_actions: &'a [HumanActionRecord],
+    pub selected_live_log: Option<&'a str>,
+    pub selected_review_report: Option<&'a str>,
+    pub selected_qa_report: Option<&'a str>,
+    pub selected_pr_summary: Option<&'a str>,
 }
 
 pub struct BoardView<'a> {
@@ -195,116 +195,418 @@ pub fn render_setup(view: SetupView<'_>) -> String {
 }
 
 pub fn render_dashboard(view: DashboardView<'_>) -> String {
-    let total_tasks = view.tasks.len();
-    let blocked = count_state(view.tasks, "blocked");
-    let awaiting_human = count_state(view.tasks, "awaiting_human");
-    let active = view
-        .tasks
-        .iter()
-        .filter(|task| {
-            matches!(
-                task.state.as_str(),
-                "planning" | "developing" | "reviewing" | "qa_running"
-            )
-        })
-        .count();
-    let ready = view
-        .tasks
-        .iter()
-        .filter(|task| {
-            matches!(
-                task.state.as_str(),
-                "ready_for_planning"
-                    | "ready_for_development"
-                    | "ready_for_review"
-                    | "ready_for_qa"
-                    | "ready_for_pr"
-            )
-        })
-        .count();
-
-    let hero = format!(
-        "<section class=\"hero\">\
-            <div>\
-              <p class=\"eyebrow\">Visual Autopilot</p>\
-              <h1>Keep the repo moving without losing the plot.</h1>\
-              <p class=\"lede\">Patron now has a dedicated dashboard, board, runs feed, and task detail views so you can understand the system at a glance instead of deciphering one long page.</p>\
-              <div class=\"hero-actions\">\
-                <a class=\"button primary\" href=\"/board\">Open Workflow Board</a>\
-                <a class=\"button secondary\" href=\"/runs\">Inspect Runs</a>\
-              </div>\
-            </div>\
-            <div class=\"hero-panel\">\
-              <div class=\"metric\"><span class=\"metric-value\">{}</span><span class=\"metric-label\">Total Tasks</span></div>\
-              <div class=\"metric\"><span class=\"metric-value\">{}</span><span class=\"metric-label\">Ready Queues</span></div>\
-              <div class=\"metric\"><span class=\"metric-value\">{}</span><span class=\"metric-label\">Active Stages</span></div>\
-              <div class=\"metric alert\"><span class=\"metric-value\">{}</span><span class=\"metric-label\">Needs Attention</span></div>\
-            </div>\
-          </section>",
-        total_tasks,
-        ready,
-        active,
-        blocked + awaiting_human
+    let body = format!(
+        "{}\
+         <section class=\"delivery-shell\">\
+           <aside class=\"delivery-panel delivery-chat\">{}\
+           </aside>\
+           <section class=\"delivery-panel delivery-board\">{}{}\
+           </section>\
+           <aside class=\"delivery-panel delivery-detail\">{}\
+           </aside>\
+         </section>",
+        render_delivery_tabs(),
+        render_delivery_chat_panel(&view),
+        render_delivery_board_header(&view),
+        render_delivery_board(view.tasks, view.selected_task.map(|task| task.id.as_str())),
+        render_delivery_detail_panel(&view)
     );
-
-    let intake = render_intake_launcher(view.intake_sessions);
-
-    let attention = format!(
-        "<section class=\"panel attention-grid\">\
-          {}\
-          {}\
-        </section>",
-        attention_panel(
-            "Blocked",
-            "These tasks need manual intervention or recovery before the pipeline can continue.",
-            &filter_tasks(view.tasks, &["blocked"]),
-            "blocked"
-        ),
-        attention_panel(
-            "Awaiting Human",
-            "These tasks are staged and ready for a person to review, approve, or merge.",
-            &filter_tasks(view.tasks, &["awaiting_human"]),
-            "awaiting"
-        )
-    );
-
-    let recent_activity = render_recent_runs_panel(view.recent_runs, view.tasks, 8);
-    let event_feed = render_event_feed(view.activity, "Harness Activity", 10);
-    let system = system_status_panel(
-        view.bootstrap,
-        view.runtime_root.display().to_string(),
-        view.state_store,
-        view.orchestrator_status,
-        view.runner_status,
-        view.qa_status,
-    );
-    let pipeline = TASK_PIPELINE_STAGES
-        .iter()
-        .map(|stage| format!("<li>{}</li>", html_escape(stage)))
-        .collect::<Vec<_>>()
-        .join("");
 
     app_shell(
         "dashboard",
-        "Dashboard",
-        &format!(
-            "{}{}<div class=\"dashboard-grid\">\
-               <div class=\"dashboard-main\">{}{}\
-               </div>\
-               <aside class=\"dashboard-side\">{}{}{}<section class=\"panel\"><div class=\"panel-header\"><div><p class=\"eyebrow\">Pipeline</p><h2>Current Stages</h2></div></div><ol class=\"plain-list\">{}</ol></section>\
-               </aside>\
-             </div>",
-            hero,
-            render_active_runs_strip(view.active_runs, view.tasks),
-            intake,
-            attention,
-            recent_activity,
-            system,
-            event_feed,
-            pipeline
-        ),
+        "Delivery",
+        &body,
         &page_refresh_script(!view.active_runs.is_empty()),
     )
+}
+
+fn render_delivery_tabs() -> String {
+    "<section class=\"delivery-tabs\">\
+       <a class=\"delivery-tab active\" href=\"/\">Delivery</a>\
+       <a class=\"delivery-tab\" href=\"/runs\">Runs</a>\
+       <a class=\"delivery-tab\" href=\"/tasks\">All Tasks</a>\
+       <a class=\"delivery-tab\" href=\"/setup\">Setup</a>\
+     </section>"
+        .to_string()
+}
+
+fn render_delivery_chat_panel(view: &DashboardView<'_>) -> String {
+    let sessions = if view.intake_sessions.is_empty() {
+        "<div class=\"empty-state compact\">No drafts yet. Start by describing one small piece of work.</div>"
+            .to_string()
+    } else {
+        view.intake_sessions
+            .iter()
+            .take(4)
+            .map(|session| {
+                format!(
+                    "<a class=\"mini-session-link\" href=\"/intake/{}\">\
+                       <strong>{}</strong>\
+                       <span>{}</span>\
+                     </a>",
+                    session.id,
+                    html_escape(
+                        session
+                            .draft_title
+                            .as_deref()
+                            .unwrap_or(&session.initial_goal)
+                    ),
+                    html_escape(&human_label(&session.status))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    };
+
+    let queue_summary = format!(
+        "<div class=\"chat-summary-grid\">\
+           <div class=\"summary-chip\"><strong>{}</strong><span>Needs you</span></div>\
+           <div class=\"summary-chip\"><strong>{}</strong><span>In motion</span></div>\
+           <div class=\"summary-chip\"><strong>{}</strong><span>Total tasks</span></div>\
+         </div>",
+        count_state(view.tasks, "awaiting_human") + count_state(view.tasks, "blocked"),
+        view.tasks
+            .iter()
+            .filter(|task| matches!(
+                task.state.as_str(),
+                "planning" | "developing" | "reviewing" | "qa_running"
+            ))
+            .count(),
+        view.tasks.len()
+    );
+
+    format!(
+        "<section class=\"panel operator-panel\">\
+           <div class=\"panel-header\">\
+             <div><p class=\"eyebrow\">Easy Mode</p><h2>Tell Patron What You Want</h2></div>\
+             <a class=\"button ghost\" href=\"/intake\">Open full intake</a>\
+           </div>\
+           <p class=\"section-copy\">Start one small task. Patron will ask follow-up questions only if it needs more detail to create a safe draft.</p>\
+           <form action=\"/intake\" method=\"post\" class=\"chat-composer compact-chat\">\
+             <textarea id=\"quick-goal\" name=\"goal\" rows=\"8\" placeholder=\"Example: Add a contact detail page that shows notes and linked tasks.\"></textarea>\
+             <div class=\"form-footer\">\
+               <p>Keep tasks small and concrete.</p>\
+               <button class=\"button primary\" type=\"submit\">Start Task Draft</button>\
+             </div>\
+           </form>\
+           {}\
+         </section>\
+         <section class=\"panel\">\
+           <div class=\"panel-header\">\
+             <div><p class=\"eyebrow\">Continue</p><h2>Recent Drafts</h2></div>\
+           </div>\
+           <div class=\"mini-session-list\">{}</div>\
+         </section>\
+         <section class=\"panel compact-panel\">\
+           <div class=\"panel-header\">\
+             <div><p class=\"eyebrow\">Repo</p><h2>{}</h2></div>\
+           </div>\
+           <p class=\"section-copy\"><code>{}</code></p>\
+         </section>",
+        queue_summary,
+        sessions,
+        html_escape(&view.bootstrap.repo.repo_name),
+        html_escape(&view.runtime_root.display().to_string())
+    )
+}
+
+fn render_delivery_board_header(view: &DashboardView<'_>) -> String {
+    format!(
+        "<section class=\"panel delivery-board-header\">\
+           <div class=\"panel-header\">\
+             <div><p class=\"eyebrow\">Workflow</p><h2>What Is Happening Now</h2></div>\
+             <div class=\"hero-actions\">\
+               <span class=\"toolbar-chip\">Needs you: {}</span>\
+               <span class=\"toolbar-chip\">Active: {}</span>\
+               <span class=\"toolbar-chip\">Finished by Patron: {}</span>\
+             </div>\
+           </div>\
+           <p class=\"section-copy\">Click any card to inspect it on the right. Ignore raw logs and artifacts unless something looks wrong.</p>\
+         </section>\
+         {}",
+        count_state(view.tasks, "awaiting_human") + count_state(view.tasks, "blocked"),
+        view.tasks
+            .iter()
+            .filter(|task| matches!(
+                task.state.as_str(),
+                "planning" | "developing" | "reviewing" | "qa_running"
+            ))
+            .count(),
+        count_state(view.tasks, "awaiting_human"),
+        render_active_runs_strip(view.active_runs, view.tasks)
+    )
+}
+
+fn render_delivery_board(tasks: &[TaskRecord], selected_task_id: Option<&str>) -> String {
+    let lanes = delivery_lanes()
+        .iter()
+        .map(|(label, states)| {
+            let cards = tasks
+                .iter()
+                .filter(|task| states.iter().any(|state| *state == task.state))
+                .map(|task| {
+                    render_delivery_task_card(task, selected_task_id == Some(task.id.as_str()))
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            format!(
+                "<section class=\"delivery-lane\">\
+                   <div class=\"lane-head\">\
+                     <div><p class=\"eyebrow\">{}</p><h3>{}</h3></div>\
+                     <span class=\"count-pill\">{}</span>\
+                   </div>\
+                   <div class=\"delivery-card-stack\">{}\
+                   </div>\
+                 </section>",
+                html_escape(label),
+                html_escape(label),
+                tasks
+                    .iter()
+                    .filter(|task| states.iter().any(|state| *state == task.state))
+                    .count(),
+                if cards.is_empty() {
+                    "<div class=\"empty-state compact\">Nothing here.</div>".to_string()
+                } else {
+                    cards
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    format!(
+        "<div class=\"delivery-board-scroll\"><section class=\"delivery-board-grid\">{}</section></div>",
+        lanes
+    )
+}
+
+fn delivery_lanes() -> [(&'static str, &'static [&'static str]); 5] {
+    [
+        (
+            "Todo",
+            &["draft", "ready_for_planning", "ready_for_development"],
+        ),
+        (
+            "In Progress",
+            &["planning", "developing", "reviewing", "ready_for_review"],
+        ),
+        ("In QA", &["ready_for_qa", "qa_running", "ready_for_pr"]),
+        (
+            "Blocked",
+            &["blocked", "fix_required", "failed", "cancelled"],
+        ),
+        ("Ready for You", &["awaiting_human", "pr_prepared", "done"]),
+    ]
+}
+
+fn render_delivery_task_card(task: &TaskRecord, selected: bool) -> String {
+    let bucket = delivery_bucket_label(&task.state);
+    let next_step = next_step_copy(task).0;
+    format!(
+        "<a class=\"delivery-task-card{}\" href=\"/?task={}\">\
+           <span class=\"status-badge status-{}\">{}</span>\
+           <h3>{}</h3>\
+           <p class=\"task-card-id\"><code>{}</code></p>\
+           <p>{}</p>\
+           <p class=\"task-card-next\"><strong>Next:</strong> {}</p>\
+         </a>",
+        if selected { " selected" } else { "" },
+        task.id,
+        css_state(&task.state),
+        html_escape(bucket),
+        html_escape(&task.title),
+        task.id,
+        html_escape(&task.goal),
+        html_escape(next_step)
+    )
+}
+
+fn delivery_bucket_label(state: &str) -> &'static str {
+    match state {
+        "awaiting_human" => "Ready for You",
+        "blocked" | "fix_required" => "Blocked",
+        "ready_for_qa" | "qa_running" => "In QA",
+        "planning" | "developing" | "reviewing" => "In Progress",
+        _ => "Todo",
+    }
+}
+
+fn render_delivery_detail_panel(view: &DashboardView<'_>) -> String {
+    let Some(task) = view.selected_task else {
+        return "<section class=\"panel\">\
+                  <div class=\"panel-header\"><div><p class=\"eyebrow\">Ticket Details</p><h2>Select a Task</h2></div></div>\
+                  <p class=\"section-copy\">Pick any card in the middle board to see its exact status and the single next thing you should do.</p>\
+                </section>"
+            .to_string();
+    };
+
+    let action_html = task_action_buttons(task);
+    let actions = if action_html.is_empty() {
+        "<span class=\"muted\">No button to press right now. Read the status line below.</span>"
+            .to_string()
+    } else {
+        action_html
+    };
+    let last_activity = view
+        .selected_activity
+        .first()
+        .map(|event| {
+            format!(
+                "<p><strong>Last update:</strong> {}<br><small>{}</small></p>",
+                html_escape(&event.headline),
+                html_escape(&event.created_at)
+            )
+        })
+        .unwrap_or_else(|| {
+            "<p><strong>Last update:</strong> No activity recorded yet.</p>".to_string()
+        });
+    let summary = delivery_status_summary(task);
+    let human_actions = if view.selected_human_actions.is_empty() {
+        "<p class=\"section-copy\">No human handoff is currently recorded.</p>".to_string()
+    } else {
+        view.selected_human_actions
+            .iter()
+            .take(2)
+            .map(|action| {
+                format!(
+                    "<p><strong>{}</strong><br><small>{}</small></p>",
+                    html_escape(&action.action_type),
+                    html_escape(&action.instructions)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let evidence = render_delivery_evidence_summary(view);
+    let live_log = view
+        .selected_live_log
+        .map(render_runner_log)
+        .unwrap_or_else(|| "<p class=\"empty-inline\">No live runner log yet.</p>".to_string());
+
+    format!(
+        "<section class=\"panel selected-ticket-panel\">\
+           <div class=\"panel-header\">\
+             <div><p class=\"eyebrow\">Ticket Details</p><h2>{}</h2></div>\
+             <a class=\"button ghost\" href=\"/tasks/{}\">Open full page</a>\
+           </div>\
+           <p class=\"task-meta\"><code>{}</code> <span class=\"status-badge status-{}\">{}</span></p>\
+           <p class=\"delivery-status-summary\">{}</p>\
+           <div class=\"action-stack next-step-actions\">{}</div>\
+           {}\
+         </section>\
+         <section class=\"panel compact-panel\">\
+           <div class=\"panel-header\"><div><p class=\"eyebrow\">What Patron Did</p><h2>Latest Activity</h2></div></div>\
+           {}\
+         </section>\
+         <section class=\"panel compact-panel\">\
+           <div class=\"panel-header\"><div><p class=\"eyebrow\">QA / Review</p><h2>Evidence</h2></div></div>\
+           {}\
+         </section>\
+         <section class=\"panel compact-panel\">\
+           <div class=\"panel-header\"><div><p class=\"eyebrow\">Human</p><h2>Your Role</h2></div></div>\
+           {}\
+         </section>\
+         <section class=\"panel compact-panel\">\
+           <div class=\"panel-header\"><div><p class=\"eyebrow\">Live Log</p><h2>Current Output</h2></div></div>\
+           {}\
+         </section>",
+        html_escape(&task.title),
+        task.id,
+        task.id,
+        css_state(&task.state),
+        html_escape(&state_label(&task.state)),
+        html_escape(summary),
+        actions,
+        render_blocked_reason(task),
+        last_activity,
+        evidence,
+        human_actions,
+        live_log
+    )
+}
+
+fn delivery_status_summary(task: &TaskRecord) -> &'static str {
+    match task.state.as_str() {
+        "draft" | "ready_for_planning" => "This task is waiting for planning. Start there first.",
+        "planning" => "Patron is writing the task package right now.",
+        "ready_for_development" => "Planning is done. The next step is to start development.",
+        "developing" => "Patron is actively working on the code for this task.",
+        "ready_for_review" => "Development is done. Review is the next gate.",
+        "reviewing" => "Patron is reviewing the current implementation output.",
+        "ready_for_qa" => "Review passed. QA is the next thing to run.",
+        "qa_running" => "Patron is checking the application and collecting evidence.",
+        "fix_required" => "Something failed review or QA. This task needs a fix loop.",
+        "ready_for_pr" => "Automation is nearly done. Prepare the PR handoff next.",
+        "awaiting_human" => "Patron finished its work. This task is waiting on you.",
+        "blocked" => "Patron is blocked and cannot continue automatically.",
+        "done" => "This task is complete.",
+        _ => "Check the next action below.",
+    }
+}
+
+fn state_label(state: &str) -> String {
+    match state {
+        "draft" | "ready_for_planning" => "Ready to plan".to_string(),
+        "planning" => "Planning".to_string(),
+        "ready_for_development" => "Ready to build".to_string(),
+        "developing" => "Building".to_string(),
+        "ready_for_review" => "Ready for review".to_string(),
+        "reviewing" => "Reviewing".to_string(),
+        "ready_for_qa" => "Ready for QA".to_string(),
+        "qa_running" => "Running QA".to_string(),
+        "fix_required" => "Needs a fix".to_string(),
+        "ready_for_pr" => "Ready for PR handoff".to_string(),
+        "pr_prepared" => "PR prepared".to_string(),
+        "awaiting_human" => "Needs your review".to_string(),
+        "blocked" => "Blocked".to_string(),
+        "done" => "Done".to_string(),
+        "failed" => "Failed".to_string(),
+        "cancelled" => "Cancelled".to_string(),
+        other => human_label(other),
+    }
+}
+
+fn human_action_label(action_type: &str) -> String {
+    match action_type {
+        "review_pr" => "Review the PR handoff".to_string(),
+        "approve_plan" => "Approve the plan".to_string(),
+        other => human_label(other),
+    }
+}
+
+fn render_delivery_evidence_summary(view: &DashboardView<'_>) -> String {
+    let mut items = Vec::new();
+    if view.selected_review_report.is_some() {
+        items.push(format!(
+            "<p><a href=\"/tasks/{}/artifacts/review_md\">Open review report</a></p>",
+            view.selected_task
+                .map(|task| task.id.as_str())
+                .unwrap_or_default()
+        ));
+    }
+    if view.selected_qa_report.is_some() {
+        items.push(format!(
+            "<p><a href=\"/tasks/{}/artifacts/qa_report_md\">Open QA report</a></p>",
+            view.selected_task
+                .map(|task| task.id.as_str())
+                .unwrap_or_default()
+        ));
+    }
+    if view.selected_pr_summary.is_some() {
+        items.push(format!(
+            "<p><a href=\"/tasks/{}/artifacts/pr_summary_md\">Open PR summary</a></p>",
+            view.selected_task
+                .map(|task| task.id.as_str())
+                .unwrap_or_default()
+        ));
+    }
+    if items.is_empty() {
+        items.push(
+            "<p class=\"section-copy\">No review, QA, or PR evidence has been produced yet.</p>"
+                .to_string(),
+        );
+    }
+    items.join("")
 }
 
 pub fn render_board(view: BoardView<'_>) -> String {
@@ -608,13 +910,8 @@ pub fn render_task_detail(view: TaskDetailView<'_>) -> String {
     } else {
         action_html
     };
-    let next_step = render_next_step_panel(view.task, &actions);
-    let queued_banner = view
-        .queued_stage
-        .map(render_queued_banner)
-        .unwrap_or_default();
-    let active_runs_banner =
-        render_active_runs_strip(view.active_runs, std::slice::from_ref(view.task));
+    let mission_card =
+        render_task_mission_card(view.task, &actions, view.queued_stage, view.active_runs);
     let tab_nav = [
         ("overview", "Overview"),
         ("evidence", "QA Evidence"),
@@ -633,34 +930,11 @@ pub fn render_task_detail(view: TaskDetailView<'_>) -> String {
     .collect::<Vec<_>>()
     .join("");
 
-    let human_actions = if view.human_actions.is_empty() {
-        "<li>No required human actions are currently recorded.</li>".to_string()
-    } else {
-        view.human_actions
-            .iter()
-            .map(|action| {
-                format!(
-                    "<li><strong>{}</strong> [{}] requested by {} at {}<br><small>{}</small>{}</li>",
-                    html_escape(&action.action_type),
-                    html_escape(&action.status),
-                    html_escape(&action.requested_by),
-                    html_escape(&action.requested_at),
-                    html_escape(&action.instructions),
-                    action
-                        .resolution_notes
-                        .as_deref()
-                        .map(|notes| format!("<br><small>resolution: {}</small>", html_escape(notes)))
-                        .unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("")
-    };
     let transitions = render_transitions(view.transitions);
     let stage_runs = render_stage_runs(view.stage_runs);
     let artifacts = render_artifact_links(view.task.id.as_str(), view.artifacts);
     let activity = render_event_feed(view.activity, "Task Activity", 10);
-    let live_log = view.live_log.map(render_preformatted).unwrap_or_else(|| {
+    let live_log = view.live_log.map(render_runner_log).unwrap_or_else(|| {
         "<p class=\"empty-inline\">No live runner log is available yet.</p>".to_string()
     });
     let qa_report = view.qa_report.map(render_preformatted).unwrap_or_else(|| {
@@ -703,18 +977,18 @@ pub fn render_task_detail(view: TaskDetailView<'_>) -> String {
               <div class=\"meta-stack\">\
                 <span class=\"meta-label\">Workspace</span><code>{}</code>\
               </div>\
-              {}\
-              <div class=\"action-stack\">{}</div>\
+              <div class=\"meta-stack\">\
+                <span class=\"meta-label\">Status</span><strong>{}</strong>\
+              </div>\
+              <div class=\"action-stack\"><a class=\"button ghost\" href=\"/?task={}\">Back to Delivery</a></div>\
             </aside>\
          </section>\
-         {}\
-         {}\
          {}\
          <section class=\"tab-bar\">{}</section>\
          <section class=\"tab-panel active\" data-tab-panel=\"overview\">\
            <div class=\"detail-grid\">\
              <div class=\"panel\">\
-               <div class=\"panel-header\"><div><h2>Current Handoff</h2></div></div>\
+               <div class=\"panel-header\"><div><h2>What This Means</h2></div></div>\
                <ul class=\"plain-list\">{}</ul>\
              </div>\
              <div class=\"panel\">\
@@ -722,12 +996,8 @@ pub fn render_task_detail(view: TaskDetailView<'_>) -> String {
                {}\
              </div>\
              <div class=\"panel\">\
-               <div class=\"panel-header\"><div><h2>Review</h2></div></div>\
-               {}\
-             </div>\
-             <div class=\"panel\">\
-               <div class=\"panel-header\"><div><h2>PR Summary</h2></div></div>\
-               {}\
+               <div class=\"panel-header\"><div><h2>Latest Result</h2></div></div>\
+               {}{}\
              </div>\
            </div>\
          </section>\
@@ -770,27 +1040,26 @@ pub fn render_task_detail(view: TaskDetailView<'_>) -> String {
         html_escape(&view.task.title),
         view.task.id,
         css_state(&view.task.state),
-        human_label(&view.task.state),
+        state_label(&view.task.state),
         view.task
             .current_stage
             .as_deref()
             .map(|stage| format!(
-                " <span class=\"stage-pill\">stage={}</span>",
-                html_escape(stage)
+                " <span class=\"stage-pill\">step={}</span>",
+                html_escape(&stage_label(stage))
             ))
             .unwrap_or_default(),
         html_escape(&view.task.goal),
         html_escape(&view.task.workspace_path),
-        render_blocked_reason(view.task),
-        actions,
-        queued_banner,
-        next_step,
-        active_runs_banner,
+        html_escape(&state_label(&view.task.state)),
+        view.task.id,
+        mission_card,
         tab_nav,
-        human_actions,
+        render_task_status_list(view.task, view.human_actions),
         live_log,
-        review_report,
-        pr_summary,
+        render_named_output_block("Review", &review_report)
+            .unwrap_or_else(|| "<p class=\"empty-inline\">No review output yet.</p>".to_string()),
+        render_named_output_block("PR Summary", &pr_summary).unwrap_or_default(),
         qa_report,
         view.task.id,
         view.task.id,
@@ -811,66 +1080,121 @@ pub fn render_task_detail(view: TaskDetailView<'_>) -> String {
     )
 }
 
-fn render_next_step_panel(task: &TaskRecord, actions: &str) -> String {
+fn render_task_mission_card(
+    task: &TaskRecord,
+    actions: &str,
+    queued_stage: Option<&str>,
+    active_runs: &[StageRunRecord],
+) -> String {
     let (title, copy) = next_step_copy(task);
+    let automation = if queued_stage.is_some()
+        || matches!(
+            task.state.as_str(),
+            "planning" | "developing" | "reviewing" | "qa_running"
+        ) {
+        "Patron is actively working on this task."
+    } else {
+        "Patron is idle and waiting for the next explicit step."
+    };
+    let queued_note = queued_stage
+        .map(|stage| {
+            format!(
+                "<p class=\"section-copy\"><strong>Queued:</strong> {} was accepted and started in the background.</p>",
+                html_escape(&stage_label(stage))
+            )
+        })
+        .unwrap_or_default();
+    let active_count = active_runs
+        .iter()
+        .filter(|run| run.task_id == task.id)
+        .count();
+
     format!(
-        "<section class=\"panel next-step-panel\">\
+        "<section class=\"panel task-mission-card\">\
            <div class=\"panel-header\">\
-             <div>\
-               <p class=\"eyebrow\">Next Step</p>\
-               <h2>{}</h2>\
+             <div><p class=\"eyebrow\">Mission Control</p><h2>{}</h2></div>\
+             <div class=\"task-mission-chips\">\
+               <span class=\"toolbar-chip\">status: {}</span>\
+               <span class=\"toolbar-chip\">step: {}</span>\
+               <span class=\"toolbar-chip\">active runs: {}</span>\
              </div>\
-             <span class=\"status-badge status-{}\">{}</span>\
            </div>\
+           <p class=\"task-mission-copy\">{}</p>\
            <p class=\"section-copy\">{}</p>\
+           {}\
            <div class=\"action-stack next-step-actions\">{}</div>\
          </section>",
         html_escape(title),
-        css_state(&task.state),
-        human_label(&task.state),
+        html_escape(&state_label(&task.state)),
+        html_escape(
+            &task
+                .current_stage
+                .as_deref()
+                .map(stage_label)
+                .unwrap_or_else(|| "not running".to_string())
+        ),
+        active_count,
         html_escape(copy),
+        html_escape(automation),
+        queued_note,
         actions
     )
 }
 
-fn render_intake_launcher(sessions: &[IntakeSessionRecord]) -> String {
-    let latest = sessions.first().map(render_intake_session_mini).unwrap_or_else(|| {
-        "<p class=\"section-copy\">No intake sessions yet. Start the first one from the orchestrator console.</p>".to_string()
-    });
-    format!(
-        "<section class=\"panel intake-panel\">\
-           <div class=\"panel-header\">\
-             <div><p class=\"eyebrow\">New Work</p><h2>Open Orchestrator Console</h2></div>\
-             <p class=\"section-copy\">Task definition now happens in a dedicated harness console with follow-up questions and an approval step before task creation.</p>\
-           </div>\
-           <div class=\"intake-launcher\">{}\
-             <div class=\"hero-actions\">\
-               <a class=\"button primary\" href=\"/intake\">Define New Work</a>\
-               <a class=\"button secondary\" href=\"/intake\">Review Intake Queue</a>\
-             </div>\
-           </div>\
-         </section>",
-        latest
-    )
+fn render_task_status_list(task: &TaskRecord, human_actions: &[HumanActionRecord]) -> String {
+    let mut items = Vec::new();
+    items.push(format!(
+        "<li><strong>Status</strong><br><small>{}</small></li>",
+        html_escape(delivery_status_summary(task))
+    ));
+    items.push(format!(
+        "<li><strong>Current step</strong><br><small>{}</small></li>",
+        html_escape(&state_label(&task.state))
+    ));
+    if let Some(reason) = render_blocked_reason_inline(task) {
+        items.push(reason);
+    }
+    if human_actions.is_empty() {
+        items.push(
+            "<li><strong>Human handoff</strong><br><small>Patron does not need anything from you right now beyond the next step shown above.</small></li>"
+                .to_string(),
+        );
+    } else {
+        items.extend(human_actions.iter().map(|action| {
+            format!(
+                "<li><strong>{}</strong><br><small>{}</small></li>",
+                html_escape(&human_action_label(&action.action_type)),
+                html_escape(&action.instructions)
+            )
+        }));
+    }
+    items.join("")
 }
 
-fn render_intake_session_mini(session: &IntakeSessionRecord) -> String {
-    format!(
-        "<article class=\"mini-session status-{}\">\
-           <p class=\"eyebrow\">Latest Intake</p>\
-           <h3><a href=\"/intake/{}\">{}</a></h3>\
-           <p class=\"section-copy\">{}</p>\
-         </article>",
-        css_state(&session.status),
-        session.id,
-        html_escape(
-            session
-                .draft_title
-                .as_deref()
-                .unwrap_or(&session.initial_goal)
-        ),
-        html_escape(&session.status)
-    )
+fn render_named_output_block(title: &str, rendered: &str) -> Option<String> {
+    if rendered.contains("No review report has been generated yet.")
+        || rendered.contains("No PR summary has been prepared yet.")
+    {
+        None
+    } else {
+        Some(format!(
+            "<div class=\"named-output-block\"><p class=\"meta-label\">{}</p>{}</div>",
+            html_escape(title),
+            rendered
+        ))
+    }
+}
+
+fn stage_label(stage: &str) -> String {
+    match stage {
+        "planning" => "planning".to_string(),
+        "development" => "development".to_string(),
+        "review" => "review".to_string(),
+        "qa" => "qa".to_string(),
+        "fix" => "fix loop".to_string(),
+        "prepare_pr" => "pr handoff".to_string(),
+        other => human_label(other),
+    }
 }
 
 fn render_intake_session_card(session: &IntakeSessionRecord) -> String {
@@ -983,22 +1307,6 @@ fn render_event_feed(events: &[ActivityEventRecord], title: &str, limit: usize) 
     )
 }
 
-fn render_queued_banner(stage: &str) -> String {
-    format!(
-        "<section class=\"panel queued-banner\">\
-           <div class=\"panel-header\">\
-             <div>\
-               <p class=\"eyebrow\">Queued</p>\
-               <h2>{}</h2>\
-             </div>\
-             <span class=\"status-badge status-planning\">working</span>\
-           </div>\
-           <p class=\"section-copy\">Patron accepted this request and started it in the background. This page will refresh automatically while the task updates.</p>\
-         </section>",
-        html_escape(&format!("{} stage queued", human_label(stage)))
-    )
-}
-
 fn next_step_copy(task: &TaskRecord) -> (&'static str, &'static str) {
     match task.state.as_str() {
         "draft" | "ready_for_planning" => (
@@ -1057,6 +1365,31 @@ fn next_step_copy(task: &TaskRecord) -> (&'static str, &'static str) {
 }
 
 fn app_shell(active: &str, title: &str, body: &str, page_script: &str) -> String {
+    let shell_class = if active == "dashboard" {
+        "app-shell delivery-app-shell"
+    } else {
+        "app-shell"
+    };
+    let workspace_class = if active == "dashboard" {
+        "workspace delivery-workspace"
+    } else {
+        "workspace"
+    };
+    let page_class = if active == "dashboard" {
+        "page delivery-page"
+    } else {
+        "page"
+    };
+    let topbar_actions = if active == "dashboard" {
+        String::new()
+    } else {
+        "<div class=\"topbar-actions\">\
+           <a class=\"button ghost\" href=\"/sample-app\">Sample App</a>\
+           <a class=\"button ghost\" href=\"/board\">Board</a>\
+           <a class=\"button ghost\" href=\"/runs\">Runs</a>\
+         </div>"
+            .to_string()
+    };
     format!(
         "<!doctype html>\
          <html lang=\"en\">\
@@ -1067,7 +1400,7 @@ fn app_shell(active: &str, title: &str, body: &str, page_script: &str) -> String
            <style>{}</style>\
          </head>\
          <body>\
-           <div class=\"app-shell\">\
+           <div class=\"{}\">\
              <aside class=\"sidebar\">\
                <a class=\"brand\" href=\"/\">Patron</a>\
                <p class=\"brand-copy\">Local-first delivery autopilot for one repository, one board, one understandable workflow.</p>\
@@ -1075,30 +1408,32 @@ fn app_shell(active: &str, title: &str, body: &str, page_script: &str) -> String
                  {}\
                </nav>\
              </aside>\
-             <div class=\"workspace\">\
+             <div class=\"{}\">\
                <header class=\"topbar\">\
                  <div>\
                    <p class=\"eyebrow\">Patron</p>\
                    <h1>{}</h1>\
                  </div>\
-                 <div class=\"topbar-actions\">\
-                   <a class=\"button ghost\" href=\"/sample-app\">Sample App</a>\
-                   <a class=\"button ghost\" href=\"/board\">Board</a>\
-                   <a class=\"button ghost\" href=\"/runs\">Runs</a>\
-                 </div>\
+                 {}\
                </header>\
-               <main class=\"page\">{}\
+               <main class=\"{}\" data-live-key=\"page-main\">{}\
                </main>\
              </div>\
            </div>\
+           <script>{}</script>\
            <script>{}</script>\
          </body>\
          </html>",
         html_escape(title),
         base_styles(),
+        shell_class,
         nav_links(active),
+        workspace_class,
         html_escape(title),
+        topbar_actions,
+        page_class,
         body,
+        scroll_preserving_refresh_script(),
         page_script
     )
 }
@@ -1136,6 +1471,12 @@ fn base_styles() -> &'static str {
       min-height: 100vh;
       display: grid;
       grid-template-columns: 280px minmax(0, 1fr);
+    }
+    .delivery-app-shell {
+      grid-template-columns: 1fr;
+    }
+    .delivery-app-shell .sidebar {
+      display: none;
     }
     .sidebar {
       border-right: 1px solid var(--line);
@@ -1184,6 +1525,9 @@ fn base_styles() -> &'static str {
     .workspace {
       min-width: 0;
       padding: 20px 24px 40px;
+    }
+    .delivery-workspace {
+      padding: 14px 18px 28px;
     }
     .topbar {
       display: flex;
@@ -1468,6 +1812,22 @@ fn base_styles() -> &'static str {
     .meta-stack { display: grid; gap: 6px; }
     .meta-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.14em; }
     .task-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .task-mission-card {
+      gap: 14px;
+      background: linear-gradient(180deg, rgba(255,252,247,0.98), rgba(249,239,226,0.96));
+    }
+    .task-mission-copy {
+      margin: 0;
+      font-size: 1.08rem;
+      line-height: 1.55;
+      font-weight: 600;
+    }
+    .task-mission-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
     .tab-bar {
       display: flex;
       flex-wrap: wrap;
@@ -1516,6 +1876,109 @@ fn base_styles() -> &'static str {
       padding: 16px;
       white-space: pre-wrap;
       overflow-x: auto;
+      overflow-wrap: anywhere;
+    }
+    .runner-log {
+      display: grid;
+      gap: 14px;
+    }
+    .runner-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+    }
+    .runner-meta-item {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px;
+      background: rgba(255,255,255,0.7);
+      display: grid;
+      gap: 6px;
+    }
+    .runner-meta-item span {
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+    }
+    .runner-meta-item strong {
+      font-size: 0.95rem;
+      overflow-wrap: anywhere;
+    }
+    .runner-log-section {
+      display: grid;
+      gap: 12px;
+    }
+    .runner-log-section h3 {
+      margin: 0;
+      font-size: 1rem;
+      letter-spacing: -0.02em;
+    }
+    .runner-rich-copy {
+      display: grid;
+      gap: 10px;
+      line-height: 1.55;
+    }
+    .runner-rich-copy p {
+      margin: 0;
+    }
+    .runner-activity-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 10px;
+    }
+    .runner-activity-list li {
+      display: grid;
+      gap: 6px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+      background: rgba(255,255,255,0.7);
+    }
+    .runner-activity-list code,
+    .runner-activity-list span:last-child {
+      overflow-wrap: anywhere;
+    }
+    .runner-verb {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .runner-verb.generated {
+      color: var(--green);
+    }
+    .runner-verb.consumed {
+      color: var(--accent);
+    }
+    .runner-verb.changed {
+      color: #5a3a8d;
+    }
+    .runner-log-details {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(255,255,255,0.62);
+      overflow: hidden;
+    }
+    .runner-log-details summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 12px 14px;
+      font-weight: 700;
+    }
+    .runner-log-details summary::-webkit-details-marker {
+      display: none;
+    }
+    .runner-log-pre {
+      border: 0;
+      border-top: 1px solid #eadfcd;
+      border-radius: 0;
+      background: transparent;
+      max-height: 420px;
+      overflow: auto;
     }
     .empty-state {
       padding: 24px;
@@ -1572,8 +2035,178 @@ fn base_styles() -> &'static str {
       background: rgba(255,255,255,0.64);
     }
     .mini-session h3 { margin: 0; font-size: 1rem; }
+    .delivery-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 0;
+    }
+    .delivery-tab {
+      text-decoration: none;
+      border-radius: 999px;
+      padding: 10px 14px;
+      border: 1px solid var(--line);
+      background: rgba(255,255,255,0.65);
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .delivery-tab.active {
+      background: var(--ink);
+      color: white;
+      border-color: var(--ink);
+    }
+    .delivery-shell {
+      display: grid;
+      grid-template-columns: 320px minmax(0, 1fr) 360px;
+      gap: 18px;
+      align-items: start;
+    }
+    .delivery-panel {
+      min-width: 0;
+      display: grid;
+      gap: 18px;
+    }
+    .delivery-chat,
+    .delivery-detail {
+      position: sticky;
+      top: 14px;
+    }
+    .delivery-board {
+      min-width: 0;
+      overflow: hidden;
+    }
+    .delivery-board-scroll {
+      overflow-x: auto;
+      padding-bottom: 6px;
+    }
+    .delivery-board-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(220px, 220px));
+      gap: 14px;
+      align-items: start;
+      width: max-content;
+      min-width: 100%;
+    }
+    .delivery-lane {
+      background: linear-gradient(180deg, rgba(255,251,245,0.96), rgba(250,240,227,0.96));
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 14px;
+      display: grid;
+      gap: 14px;
+      min-height: 480px;
+      box-shadow: var(--shadow);
+    }
+    .delivery-card-stack {
+      display: grid;
+      gap: 12px;
+      align-content: start;
+    }
+    .delivery-task-card {
+      text-decoration: none;
+      background: white;
+      border: 1px solid #eadfcd;
+      border-radius: 18px;
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+      box-shadow: 0 10px 20px rgba(97, 75, 37, 0.06);
+    }
+    .delivery-task-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 18px 28px rgba(177,77,45,0.16);
+    }
+    .delivery-task-card h3 {
+      margin: 0;
+      font-size: 0.98rem;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .delivery-task-card p {
+      margin: 0;
+      line-height: 1.4;
+    }
+    .task-card-id,
+    .task-card-next {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .operator-panel textarea {
+      min-height: 220px;
+    }
+    .compact-panel { gap: 12px; }
+    .chat-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .summary-chip {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.82), rgba(248,238,223,0.96));
+      display: grid;
+      gap: 4px;
+    }
+    .summary-chip strong {
+      font-size: 1.3rem;
+      letter-spacing: -0.03em;
+    }
+    .summary-chip span {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .mini-session-list {
+      display: grid;
+      gap: 10px;
+    }
+    .mini-session-link {
+      text-decoration: none;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px 14px;
+      background: rgba(255,255,255,0.72);
+      display: grid;
+      gap: 6px;
+    }
+    .mini-session-link span {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .delivery-status-summary {
+      font-size: 1rem;
+      line-height: 1.5;
+    }
+    .selected-ticket-panel .action-stack {
+      display: grid;
+      gap: 10px;
+    }
+    .selected-ticket-panel .action-stack form,
+    .selected-ticket-panel .action-stack a,
+    .selected-ticket-panel .action-stack button {
+      width: 100%;
+    }
+    .selected-ticket-panel .action-stack form {
+      display: block;
+    }
+    .selected-ticket-panel .action-stack button {
+      width: 100%;
+      justify-content: center;
+    }
+    .selected-ticket-panel .panel-header {
+      align-items: start;
+    }
     .activity-feed li { line-height: 1.5; }
     .inline-form { margin: 0; }
+    @media (max-width: 1400px) {
+      .delivery-shell {
+        grid-template-columns: 300px minmax(0, 1fr);
+      }
+      .delivery-detail {
+        position: static;
+        grid-column: 1 / -1;
+      }
+    }
     @media (max-width: 1080px) {
       .app-shell { grid-template-columns: 1fr; }
       .sidebar {
@@ -1584,14 +2217,26 @@ fn base_styles() -> &'static str {
       }
       .dashboard-grid,
       .detail-grid,
+      .delivery-shell,
       .hero,
       .page-header,
       .detail-header {
         grid-template-columns: 1fr;
       }
       .workspace { padding: 18px; }
+      .delivery-board-grid {
+        grid-template-columns: repeat(2, minmax(220px, 1fr));
+        width: 100%;
+        min-width: 0;
+      }
       .lane-board { min-width: 0; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
       .attention-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 720px) {
+      .delivery-board-grid,
+      .chat-summary-grid {
+        grid-template-columns: 1fr;
+      }
     }
     "#
 }
@@ -1767,71 +2412,6 @@ fn render_task_grid(tasks: &[&TaskRecord], emphasize: bool) -> String {
         .join("")
 }
 
-fn attention_panel(title: &str, copy: &str, tasks: &[&TaskRecord], _style: &str) -> String {
-    format!(
-        "<section class=\"panel attention-panel\">\
-           <div class=\"panel-header\">\
-             <div><p class=\"eyebrow\">Attention</p><h2>{}</h2></div>\
-             <span class=\"count-pill\">{}</span>\
-           </div>\
-           <p class=\"section-copy\">{}</p>\
-           <div class=\"task-grid\">{}</div>\
-         </section>",
-        title,
-        tasks.len(),
-        copy,
-        render_task_grid(tasks, true)
-    )
-}
-
-fn render_recent_runs_panel(runs: &[StageRunRecord], tasks: &[TaskRecord], limit: usize) -> String {
-    let titles = task_title_map(tasks);
-    let items = runs
-        .iter()
-        .take(limit)
-        .map(|run| {
-            format!(
-                "<li>\
-                   <strong><a href=\"/tasks/{}\">{}</a></strong> • {} • <span class=\"status-badge status-{}\">{}</span><br>\
-                   <small><code>{}</code> started {}{}</small>\
-                 </li>",
-                run.task_id,
-                html_escape(
-                    titles
-                        .get(&run.task_id)
-                        .map(String::as_str)
-                        .unwrap_or(&run.task_id)
-                ),
-                html_escape(&run.stage),
-                css_state(&run.status),
-                html_escape(&run.status),
-                html_escape(&run.id),
-                html_escape(&run.started_at),
-                run.finished_at
-                    .as_deref()
-                    .map(|finished| format!(" • finished {}", html_escape(finished)))
-                    .unwrap_or_default()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("");
-
-    format!(
-        "<section class=\"panel\">\
-           <div class=\"panel-header\">\
-             <div><p class=\"eyebrow\">Timeline</p><h2>Recent Runs</h2></div>\
-             <a class=\"button ghost\" href=\"/runs\">Open All Runs</a>\
-           </div>\
-           <ul class=\"plain-list\">{}</ul>\
-         </section>",
-        if items.is_empty() {
-            "<li>No recorded runs yet.</li>".to_string()
-        } else {
-            items
-        }
-    )
-}
-
 fn render_active_runs_strip(runs: &[StageRunRecord], tasks: &[TaskRecord]) -> String {
     if runs.is_empty() {
         return String::new();
@@ -1864,7 +2444,7 @@ fn render_active_runs_strip(runs: &[StageRunRecord], tasks: &[TaskRecord]) -> St
              <div><p class=\"eyebrow\">Active Work</p><h2>Patron Is Working</h2></div>\
              <span class=\"status-badge status-planning\">{} running</span>\
            </div>\
-           <p class=\"section-copy\">You can keep using the UI while these stages run. This page refreshes automatically while work is active.</p>\
+           <p class=\"section-copy\">You can keep using the UI while these stages run. The live panels on this screen will update in place.</p>\
            <ul class=\"plain-list\">{}</ul>\
          </section>",
         runs.len(),
@@ -1877,44 +2457,11 @@ fn page_refresh_script(should_refresh: bool) -> String {
         r#"
       (() => {{
         if ({}) {{
-          window.setTimeout(() => window.location.reload(), 2200);
+          window.__patronStartLiveRefresh(["page-main"], 2200);
         }}
       }})();
     "#,
         if should_refresh { "true" } else { "false" }
-    )
-}
-
-fn system_status_panel(
-    bootstrap: &BootstrapStatus,
-    runtime_root: String,
-    state_store: &StateStoreStatus<'_>,
-    orchestrator_status: &str,
-    runner_status: &str,
-    qa_status: &str,
-) -> String {
-    format!(
-        "<section class=\"panel\">\
-           <div class=\"panel-header\"><div><p class=\"eyebrow\">System</p><h2>Runtime</h2></div></div>\
-           <ul class=\"plain-list\">\
-              <li><strong>Root</strong><br><small><code>{}</code></small></li>\
-              <li><strong>Repository</strong><br><small>{} • branch <code>{}</code></small></li>\
-              <li><strong>State Store</strong><br><small>{} at <code>{}</code> • schema v{} • {} migration bytes</small></li>\
-              <li><strong>Orchestrator</strong><br><small>{}</small></li>\
-              <li><strong>Runner</strong><br><small>{}</small></li>\
-              <li><strong>QA</strong><br><small>{}</small></li>\
-           </ul>\
-         </section>",
-        html_escape(&runtime_root),
-        html_escape(&bootstrap.repo.repo_name),
-        html_escape(bootstrap.repo.git_branch.as_deref().unwrap_or("unknown")),
-        html_escape(state_store.engine),
-        html_escape(&state_store.location),
-        state_store.schema_version,
-        state_store.initial_schema_bytes,
-        html_escape(orchestrator_status),
-        html_escape(runner_status),
-        html_escape(qa_status),
     )
 }
 
@@ -2015,126 +2562,134 @@ fn render_artifact_links(task_id: &str, artifacts: &[WorkingArtifactRecord]) -> 
 fn board_drag_script() -> String {
     r#"
       (() => {
-        const storageKey = "patron-board-order-v1";
-        const lanes = [...document.querySelectorAll("[data-sort-lane]")];
-        const boardState = JSON.parse(localStorage.getItem(storageKey) || "{}");
-        let dragged = null;
-        let sourceLane = null;
-        let activeLane = null;
+        const init = () => {
+          const storageKey = "patron-board-order-v1";
+          const lanes = [...document.querySelectorAll("[data-sort-lane]")];
+          const boardState = JSON.parse(localStorage.getItem(storageKey) || "{}");
+          let dragged = null;
+          let sourceLane = null;
+          let activeLane = null;
 
-        const persist = () => {
-          const snapshot = {};
-          lanes.forEach((lane) => {
-            snapshot[lane.dataset.sortLane] = [...lane.querySelectorAll(".task-card")]
-              .map((card) => card.id);
-          });
-          localStorage.setItem(storageKey, JSON.stringify(snapshot));
-        };
-
-        const applySavedOrder = () => {
-          lanes.forEach((lane) => {
-            const saved = boardState[lane.dataset.sortLane];
-            if (!Array.isArray(saved)) return;
-            saved.forEach((cardId) => {
-              const card = lane.querySelector(`#${CSS.escape(cardId)}`);
-              if (card) lane.appendChild(card);
+          const persist = () => {
+            const snapshot = {};
+            lanes.forEach((lane) => {
+              snapshot[lane.dataset.sortLane] = [...lane.querySelectorAll(".task-card")]
+                .map((card) => card.id);
             });
-          });
-        };
+            localStorage.setItem(storageKey, JSON.stringify(snapshot));
+          };
 
-        const setActiveLane = (lane) => {
-          if (activeLane && activeLane !== lane) {
-            activeLane.classList.remove("drop-active");
-          }
-          activeLane = lane;
-          if (activeLane) {
-            activeLane.classList.add("drop-active");
-          }
-        };
+          const applySavedOrder = () => {
+            lanes.forEach((lane) => {
+              const saved = boardState[lane.dataset.sortLane];
+              if (!Array.isArray(saved)) return;
+              saved.forEach((cardId) => {
+                const card = lane.querySelector(`#${CSS.escape(cardId)}`);
+                if (card) lane.appendChild(card);
+              });
+            });
+          };
 
-        const clearActiveLane = () => {
-          if (activeLane) {
-            activeLane.classList.remove("drop-active");
-          }
-          activeLane = null;
-        };
-
-        const closestCard = (lane, y) => {
-          const cards = [...lane.querySelectorAll(".task-card:not(.dragging)")];
-          return cards.reduce((closest, card) => {
-            const box = card.getBoundingClientRect();
-            const offset = y - box.top - box.height / 2;
-            if (offset < 0 && offset > closest.offset) {
-              return { offset, element: card };
+          const setActiveLane = (lane) => {
+            if (activeLane && activeLane !== lane) {
+              activeLane.classList.remove("drop-active");
             }
-            return closest;
-          }, { offset: Number.NEGATIVE_INFINITY, element: null }).element;
-        };
+            activeLane = lane;
+            if (activeLane) {
+              activeLane.classList.add("drop-active");
+            }
+          };
 
-        applySavedOrder();
+          const clearActiveLane = () => {
+            if (activeLane) {
+              activeLane.classList.remove("drop-active");
+            }
+            activeLane = null;
+          };
 
-        lanes.forEach((lane) => {
-          lane.querySelectorAll(".task-card.draggable").forEach((card) => {
-            card.addEventListener("dragstart", (event) => {
-              dragged = card;
-              sourceLane = lane.dataset.sortLane;
-              if (event.dataTransfer) {
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData("text/plain", card.id);
+          const closestCard = (lane, y) => {
+            const cards = [...lane.querySelectorAll(".task-card:not(.dragging)")];
+            return cards.reduce((closest, card) => {
+              const box = card.getBoundingClientRect();
+              const offset = y - box.top - box.height / 2;
+              if (offset < 0 && offset > closest.offset) {
+                return { offset, element: card };
               }
-              card.classList.add("dragging");
-              card.classList.add("drag-source");
+              return closest;
+            }, { offset: Number.NEGATIVE_INFINITY, element: null }).element;
+          };
+
+          applySavedOrder();
+
+          lanes.forEach((lane) => {
+            if (lane.dataset.dragBound === "true") return;
+            lane.dataset.dragBound = "true";
+
+            lane.querySelectorAll(".task-card.draggable").forEach((card) => {
+              card.addEventListener("dragstart", (event) => {
+                dragged = card;
+                sourceLane = lane.dataset.sortLane;
+                if (event.dataTransfer) {
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", card.id);
+                }
+                card.classList.add("dragging");
+                card.classList.add("drag-source");
+              });
+              card.addEventListener("dragend", () => {
+                if (dragged) {
+                  dragged.classList.remove("dragging");
+                  dragged.classList.remove("drag-source");
+                  persist();
+                }
+                clearActiveLane();
+                dragged = null;
+                sourceLane = null;
+              });
             });
-            card.addEventListener("dragend", () => {
-              if (dragged) {
-                dragged.classList.remove("dragging");
-                dragged.classList.remove("drag-source");
-                persist();
+
+            lane.addEventListener("dragenter", (event) => {
+              if (!dragged || sourceLane !== lane.dataset.sortLane) return;
+              event.preventDefault();
+              setActiveLane(lane);
+            });
+
+            lane.addEventListener("dragover", (event) => {
+              if (!dragged || sourceLane !== lane.dataset.sortLane) return;
+              event.preventDefault();
+              setActiveLane(lane);
+              const afterElement = closestCard(lane, event.clientY);
+              if (!afterElement) {
+                lane.appendChild(dragged);
+              } else {
+                lane.insertBefore(dragged, afterElement);
               }
+            });
+
+            lane.addEventListener("dragleave", (event) => {
+              if (!activeLane || event.currentTarget !== activeLane) return;
+              const next = event.relatedTarget;
+              if (next && lane.contains(next)) return;
               clearActiveLane();
-              dragged = null;
-              sourceLane = null;
+            });
+
+            lane.addEventListener("drop", (event) => {
+              if (!dragged || sourceLane !== lane.dataset.sortLane) return;
+              event.preventDefault();
+              const afterElement = closestCard(lane, event.clientY);
+              if (!afterElement) {
+                lane.appendChild(dragged);
+              } else {
+                lane.insertBefore(dragged, afterElement);
+              }
+              persist();
+              clearActiveLane();
             });
           });
+        };
 
-          lane.addEventListener("dragenter", (event) => {
-            if (!dragged || sourceLane !== lane.dataset.sortLane) return;
-            event.preventDefault();
-            setActiveLane(lane);
-          });
-
-          lane.addEventListener("dragover", (event) => {
-            if (!dragged || sourceLane !== lane.dataset.sortLane) return;
-            event.preventDefault();
-            setActiveLane(lane);
-            const afterElement = closestCard(lane, event.clientY);
-            if (!afterElement) {
-              lane.appendChild(dragged);
-            } else {
-              lane.insertBefore(dragged, afterElement);
-            }
-          });
-
-          lane.addEventListener("dragleave", (event) => {
-            if (!activeLane || event.currentTarget !== activeLane) return;
-            const next = event.relatedTarget;
-            if (next && lane.contains(next)) return;
-            clearActiveLane();
-          });
-
-          lane.addEventListener("drop", (event) => {
-            if (!dragged || sourceLane !== lane.dataset.sortLane) return;
-            event.preventDefault();
-            const afterElement = closestCard(lane, event.clientY);
-            if (!afterElement) {
-              lane.appendChild(dragged);
-            } else {
-              lane.insertBefore(dragged, afterElement);
-            }
-            persist();
-            clearActiveLane();
-          });
-        });
+        init();
+        window.addEventListener("patron:live-refresh", init);
       })();
     "#
     .to_string()
@@ -2149,26 +2704,71 @@ fn task_tabs_script(task: &TaskRecord, queued_stage: Option<&str>) -> String {
     format!(
         r#"
       (() => {{
-        const triggers = [...document.querySelectorAll("[data-tab-target]")];
-        const panels = [...document.querySelectorAll("[data-tab-panel]")];
-        const activate = (target) => {{
+        const storageKey = `patron-task-tab:${{window.location.pathname}}`;
+        const init = () => {{
+          const triggers = [...document.querySelectorAll("[data-tab-target]")];
+          const panels = [...document.querySelectorAll("[data-tab-panel]")];
+          const activate = (target) => {{
+            window.sessionStorage.setItem(storageKey, target);
+            triggers.forEach((trigger) => {{
+              trigger.classList.toggle("active", trigger.dataset.tabTarget === target);
+            }});
+            panels.forEach((panel) => {{
+              panel.classList.toggle("active", panel.dataset.tabPanel === target);
+            }});
+          }};
+          const saved = window.sessionStorage.getItem(storageKey) || "overview";
           triggers.forEach((trigger) => {{
-            trigger.classList.toggle("active", trigger.dataset.tabTarget === target);
+            if (trigger.dataset.tabBound === "true") return;
+            trigger.dataset.tabBound = "true";
+            trigger.addEventListener("click", () => activate(trigger.dataset.tabTarget));
           }});
-          panels.forEach((panel) => {{
-            panel.classList.toggle("active", panel.dataset.tabPanel === target);
-          }});
+          activate(saved);
         }};
-        triggers.forEach((trigger) => {{
-          trigger.addEventListener("click", () => activate(trigger.dataset.tabTarget));
-        }});
+        init();
+        window.addEventListener("patron:live-refresh", init);
         if ({}) {{
-          window.setTimeout(() => window.location.replace(window.location.pathname), 2200);
+          window.__patronStartLiveRefresh(["page-main"], 2200);
         }}
       }})();
     "#,
         if should_refresh { "true" } else { "false" }
     )
+}
+
+fn scroll_preserving_refresh_script() -> &'static str {
+    r#"
+      (() => {
+        let liveRefreshTimer = null;
+
+        window.__patronStartLiveRefresh = (keys, delayMs = 2200) => {
+          if (liveRefreshTimer) {
+            window.clearTimeout(liveRefreshTimer);
+          }
+          const refresh = async () => {
+            try {
+              const response = await window.fetch(window.location.href, {
+                headers: { "X-Patron-Live": "true" }
+              });
+              const html = await response.text();
+              const nextDocument = new window.DOMParser().parseFromString(html, "text/html");
+              keys.forEach((key) => {
+                const currentNode = document.querySelector(`[data-live-key="${key}"]`);
+                const nextNode = nextDocument.querySelector(`[data-live-key="${key}"]`);
+                if (currentNode && nextNode) {
+                  currentNode.replaceWith(nextNode);
+                }
+              });
+              window.dispatchEvent(new window.CustomEvent("patron:live-refresh"));
+            } catch (_error) {
+            } finally {
+              liveRefreshTimer = window.setTimeout(refresh, delayMs);
+            }
+          };
+          liveRefreshTimer = window.setTimeout(refresh, delayMs);
+        };
+      })();
+    "#
 }
 
 fn task_action_buttons(task: &TaskRecord) -> String {
@@ -2248,6 +2848,258 @@ fn render_preformatted(value: &str) -> String {
     format!("<pre>{}</pre>", html_escape(value))
 }
 
+fn render_runner_log(value: &str) -> String {
+    if !value.contains("run_id:") {
+        return render_runner_log_tail(value);
+    }
+
+    let mut lines = value.lines().peekable();
+    let mut metadata = Vec::new();
+
+    while let Some(line) = lines.peek().copied() {
+        if line.trim().is_empty() {
+            lines.next();
+            break;
+        }
+        if let Some((key, raw_value)) = line.split_once(':') {
+            metadata.push((key.trim().to_string(), raw_value.trim().to_string()));
+        }
+        lines.next();
+    }
+
+    let remainder = lines.collect::<Vec<_>>().join("\n");
+    let (stdout, stderr, trailing) = parse_runner_sections(&remainder);
+    let metadata_html = if metadata.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"runner-meta-grid\">{}</div>",
+            metadata
+                .iter()
+                .map(|(key, value)| format!(
+                    "<div class=\"runner-meta-item\"><span>{}</span><strong>{}</strong></div>",
+                    html_escape(key),
+                    html_escape(value)
+                ))
+                .collect::<Vec<_>>()
+                .join("")
+        )
+    };
+
+    let trailing_html = render_runner_activity(&trailing);
+    let stdout_html = if stdout.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section class=\"runner-log-section\">\
+               <h3>Codex Summary</h3>\
+               <div class=\"runner-rich-copy\">{}</div>\
+             </section>",
+            render_markdownish(&stdout)
+        )
+    };
+    let stderr_html = if stderr.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<details class=\"runner-log-details\">\
+               <summary>Raw Codex session output</summary>\
+               <pre class=\"runner-log-pre\">{}</pre>\
+             </details>",
+            html_escape(stderr.trim())
+        )
+    };
+
+    format!(
+        "<div class=\"runner-log\">{}{}{}{}\
+         <details class=\"runner-log-details\">\
+           <summary>Raw runner log</summary>\
+           <pre class=\"runner-log-pre\">{}</pre>\
+         </details>\
+         </div>",
+        metadata_html,
+        stdout_html,
+        trailing_html,
+        stderr_html,
+        html_escape(value)
+    )
+}
+
+fn render_runner_log_tail(value: &str) -> String {
+    let lines = value.lines().map(str::to_string).collect::<Vec<_>>();
+    let activity_start = lines
+        .iter()
+        .position(|line| is_runner_activity_line(line))
+        .unwrap_or(lines.len());
+    let snippet = lines[..activity_start].join("\n").trim().to_string();
+    let activity_lines = lines[activity_start..].to_vec();
+    let snippet_html = if snippet.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section class=\"runner-log-section\">\
+               <h3>Recent output snippet</h3>\
+               <pre class=\"runner-log-pre\">{}</pre>\
+             </section>",
+            html_escape(&snippet)
+        )
+    };
+
+    format!(
+        "<div class=\"runner-log\">{}{}\
+         <details class=\"runner-log-details\">\
+           <summary>Raw runner tail</summary>\
+           <pre class=\"runner-log-pre\">{}</pre>\
+         </details>\
+         </div>",
+        snippet_html,
+        render_runner_activity(&activity_lines),
+        html_escape(value)
+    )
+}
+
+fn parse_runner_sections(value: &str) -> (String, String, Vec<String>) {
+    let Some((before_stdout, after_stdout_marker)) = value.split_once("--- codex stdout ---")
+    else {
+        return (
+            String::new(),
+            String::new(),
+            collect_runner_activity_lines(value),
+        );
+    };
+
+    let mut leading_metadata = before_stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+
+    let (stdout_block, after_stderr_marker) =
+        if let Some((stdout, stderr)) = after_stdout_marker.split_once("--- codex stderr ---") {
+            (stdout.trim().to_string(), stderr)
+        } else {
+            (after_stdout_marker.trim().to_string(), "")
+        };
+
+    let mut stderr_lines = Vec::new();
+    let mut trailing = Vec::new();
+    let mut capture_trailing = false;
+
+    for line in after_stderr_marker.lines() {
+        if !capture_trailing && is_runner_activity_line(line) {
+            capture_trailing = true;
+        }
+        if capture_trailing {
+            trailing.push(line.to_string());
+        } else {
+            stderr_lines.push(line.to_string());
+        }
+    }
+
+    if trailing.is_empty() {
+        trailing = collect_runner_activity_lines(value);
+    }
+
+    leading_metadata.extend(trailing.iter().cloned());
+    let stderr = stderr_lines.join("\n").trim().to_string();
+    let stdout = stdout_block;
+
+    let filtered_trailing = leading_metadata
+        .into_iter()
+        .filter(|line| is_runner_activity_line(line))
+        .collect::<Vec<_>>();
+
+    (stdout, stderr, filtered_trailing)
+}
+
+fn collect_runner_activity_lines(value: &str) -> Vec<String> {
+    value
+        .lines()
+        .filter(|line| is_runner_activity_line(line))
+        .map(|line| line.to_string())
+        .collect()
+}
+
+fn is_runner_activity_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "tokens used"
+        || trimmed.starts_with("consumed ")
+        || trimmed.starts_with("generated ")
+        || trimmed.starts_with("changed files ")
+        || trimmed.starts_with("repo artifacts ")
+        || trimmed
+            .chars()
+            .all(|char| char.is_ascii_digit() || char == ',')
+}
+
+fn render_runner_activity(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    let mut items = Vec::new();
+    let mut tokens_used = None;
+    let mut index = 0;
+
+    while index < lines.len() {
+        let line = lines[index].trim();
+        if line == "tokens used"
+            && let Some(value) = lines.get(index + 1)
+        {
+            tokens_used = Some(value.trim().to_string());
+            index += 2;
+            continue;
+        }
+
+        let item = if let Some(path) = line.strip_prefix("consumed ") {
+            format!(
+                "<li><span class=\"runner-verb consumed\">Consumed</span><code>{}</code></li>",
+                html_escape(path)
+            )
+        } else if let Some(path) = line.strip_prefix("generated ") {
+            format!(
+                "<li><span class=\"runner-verb generated\">Generated</span><code>{}</code></li>",
+                html_escape(path)
+            )
+        } else if let Some(files) = line.strip_prefix("changed files ") {
+            format!(
+                "<li><span class=\"runner-verb changed\">Changed files</span><span>{}</span></li>",
+                html_escape(files)
+            )
+        } else if let Some(paths) = line.strip_prefix("repo artifacts ") {
+            format!(
+                "<li><span class=\"runner-verb generated\">Repo artifacts</span><span>{}</span></li>",
+                html_escape(paths)
+            )
+        } else {
+            index += 1;
+            continue;
+        };
+
+        items.push(item);
+        index += 1;
+    }
+
+    format!(
+        "<section class=\"runner-log-section\">\
+           <div class=\"panel-header\">\
+             <div><h3>Runner activity</h3></div>\
+             {}\
+           </div>\
+           <ul class=\"runner-activity-list\">{}</ul>\
+         </section>",
+        tokens_used
+            .as_deref()
+            .map(|value| format!(
+                "<span class=\"toolbar-chip\">tokens used: {}</span>",
+                html_escape(value)
+            ))
+            .unwrap_or_default(),
+        items.join("")
+    )
+}
+
 fn render_markdownish(value: &str) -> String {
     value
         .split("\n\n")
@@ -2267,5 +3119,19 @@ fn render_blocked_reason(task: &TaskRecord) -> String {
             html_escape(text)
         ),
         _ => String::new(),
+    }
+}
+
+fn render_blocked_reason_inline(task: &TaskRecord) -> Option<String> {
+    match (
+        task.blocked_reason_code.as_deref(),
+        task.blocked_reason_text.as_deref(),
+    ) {
+        (Some(code), Some(text)) => Some(format!(
+            "<li><strong>Blocked reason</strong><br><small><code>{}</code> {}</small></li>",
+            html_escape(code),
+            html_escape(text)
+        )),
+        _ => None,
     }
 }
